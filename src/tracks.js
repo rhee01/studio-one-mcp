@@ -14,6 +14,24 @@ export const toArgb = (color) => {
   return (0xff000000 | parseInt(m[1], 16)) | 0;
 };
 
+// A device callback can see the old track list until control returns to the host.
+export async function addTrack(call, args) {
+  const names = async () => (await call('tracks', { events: false })).map(t => t.name);
+  const before = await names();
+  const result = await call('addTrack', args);
+  if (result.added?.length) return result;
+  const after = await names();
+  const remaining = [...before];
+  const added = after.filter(name => {
+    const i = remaining.indexOf(name);
+    if (i < 0) return true;
+    remaining.splice(i, 1);
+    return false;
+  });
+  if (added.length !== 1 || remaining.length) throw new Error('Track creation could not be verified. Check live_tracks before retrying.');
+  return { added, trackCount: after.length };
+}
+
 async function findTrack(call, name) {
   const tracks = await call('tracks', { name, events: false });
   const hits = tracks.filter((t) => t.name === name);

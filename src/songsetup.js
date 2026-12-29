@@ -85,7 +85,7 @@ export function readSongSetup(buf, { path = 'song.song' } = {}) {
     bitDepth: num(meta['Media:BitDepth'], null),
     start: pos(m.start),
     end: pos(m.end),
-    lengthSeconds: num(root?.attrs.length, num(meta['Media:Length'], null)),
+    lengthSeconds: num(meta['Media:Length'], num(root?.attrs.length, null)),
     timecode,
     metadata,
     ...flags,

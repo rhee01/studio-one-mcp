@@ -8,9 +8,10 @@ import { timeEdit } from '../src/timeedit.js';
 // A fake bridge that logs every call and answers task ops from `task`.
 function bridge({ task = {}, executed = true, timeEdit: te } = {}) {
   const log = [];
+  const loopRange = { start: { seconds: 0 }, end: { seconds: 9 } };
   const call = async (op, args = {}) => {
     switch (op) {
-      case 'song': log.push(['song']); return { transport: { playing: false, position: { seconds: 7 } }, selectedTracks: ['Vox'] };
+      case 'song': log.push(['song']); return { transport: { playing: false, position: { seconds: 7 }, loopRange: structuredClone(loopRange) }, selectedTracks: ['Vox'] };
       case 'trackTask': {
         const o = args.ops[0];
         log.push(['task', o]);
@@ -19,6 +20,11 @@ function bridge({ task = {}, executed = true, timeEdit: te } = {}) {
         const r = task[o.op];
         return { results: [r ? r(o) : { error: `unknown op ${o.op}` }] };
       }
+      case 'setTransport': return { position: { seconds: 4 } };
+      case 'setLoop':
+        for (const k of ['start', 'end']) if (k in args) loopRange[k].seconds = args[k];
+        log.push(['setLoop', args]);
+        return { loopRange };
       case 'timeEdit':
         log.push(['timeEdit', args]);
         if (!te) throw new Error('unknown op: timeEdit');
@@ -53,7 +59,8 @@ test('ripple: true turns ripple on for the edit and off afterwards, even when th
 test('live_time_edit: deleteTime and insertSilence go to the bridge; ripple sets the mode', async () => {
   const b = bridge({ timeEdit: (a) => ({ action: a.action, start: 2, end: 4, length: 2 }) });
   const del = await timeEdit(b.call, { action: 'deleteTime', start: 2, end: '3.1.1.0' });
-  assert.deepEqual(b.log[0], ['timeEdit', { action: 'deleteTime', start: 2, end: '3.1.1.0' }]);
+  assert.deepEqual(b.log.find(([op]) => op === 'timeEdit'), ['timeEdit', { action: 'deleteTime', start: 2, end: 4 }]);
+  assert.equal((await b.call('song')).transport.loopRange.end.seconds, 9);
   assert.match(del.note, /removed 2 s .* One live_undo/);
   assert.match((await timeEdit(b.call, { action: 'insertSilence', start: 2, end: 4 })).note, /inserted 2 s of silence/);
   const on = await timeEdit(b.call, { action: 'ripple', on: false });

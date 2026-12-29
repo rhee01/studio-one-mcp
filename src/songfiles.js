@@ -10,7 +10,7 @@
 //  - new copies a template's song (a .songtemplate names a .data file, which is
 //    a zipped song) into the Songs folder under the new title, then opens it.
 //  - close is the bridge's deferred closeSong (src/reload.js), after a save.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { realpathSync, readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, basename, dirname, extname, isAbsolute, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,11 @@ import { reopenSong, closeSong, waitForSong } from './reload.js';
 import { bridgeStatus } from './bridge.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const samePath = (a, b) => !!a && !!b && resolve(a).normalize() === resolve(b).normalize();
+// macOS reports /private/tmp for a Song opened through /tmp.
+function canonical(path) {
+  return (existsSync(path) ? realpathSync(path) : resolve(path)).normalize();
+}
+export const samePath = (a, b) => !!a && !!b && canonical(a) === canonical(b);
 const urlPath = (u) => {
   try {
     return u ? fileURLToPath(u) : null;

@@ -31,11 +31,11 @@ import { songIo, ioEdit, fileIoEdit } from './audioio.js';
 import { liveEditSong, OLD_BRIDGE, closesSong } from './reload.js';
 import { fileImportAudio, liveImportAudio } from './audioimport.js';
 import { importMidi, exportMidi } from './midifile.js';
-import { openSong, newSong, closeActiveSong, listTemplates } from './songfiles.js';
+import { samePath, openSong, newSong, closeActiveSong, listTemplates } from './songfiles.js';
 import { songSetup, songSetupEdit, fileSongSetupEdit } from './songsetup.js';
 import { arranger, listMacros, runMacro } from './arranger.js';
 import { tempo } from './tempo.js';
-import { trackEdit, addBus, trackTask, addInstrumentTrack, addFxSend, createPart, addNotes } from './tracks.js';
+import { addTrack, trackEdit, addBus, trackTask, addInstrumentTrack, addFxSend, createPart, addNotes } from './tracks.js';
 import { liveEvents, editEvents, liveFades } from './events.js';
 import { timeEdit } from './timeedit.js';
 import { timeSignature } from './signatures.js';
@@ -532,7 +532,7 @@ server.tool(
   'live_add_track',
   'Add a track to the song open in Studio One: audioMono (default), audioStereo, instrument, folder or automation.',
   { type: z.enum(['audioMono', 'audioStereo', 'instrument', 'folder', 'automation']).optional() },
-  guard((a) => call('addTrack', a)),
+  guard((a) => addTrack(call, a)),
 );
 
 server.tool(
@@ -938,11 +938,12 @@ server.tool(
 // ---- Pitch names / drum maps (so-97c.6) ---------------------------------------------
 // A track's pitch names can be read live (the bridge's pitchNames op), but no
 // script call puts names on a track (so-97c.1), so they are written into the
-// saved song: the track's <Music.PitchNameList x:id="pitchNameFallbacks"> in
-// Song/song.xml (format in pitchnames.js). Note and pattern tools take a pitch
+// saved song: the instrument input in S1 6, the track fallback in older files.
+// See pitchnames.js. Note and pattern tools take a pitch
 // name wherever they take a pitch.
 
 const PITCH_NAME_EDIT = {
+  allow_shared: z.boolean().optional().describe('Allow changing every track on a shared instrument input. Check affectedTracks in song_pitch_names first.'),
   track: z.string().describe('Instrument track name'),
   set: z.string().optional().describe('Replace the track\'s names with this pitch-name set: a name from pitch_name_sets (e.g. "GM Drums") or a .pitchlist file path'),
   clear: z.boolean().optional().describe('Remove the track\'s names first'),
@@ -959,7 +960,7 @@ const PITCH_NAME_EDIT = {
   drum_mode: z.boolean().optional().describe("Open the track's editor in Drum View (true), which lists the named pitches as drum lanes, or the piano roll (false)"),
 };
 const PITCH_NAME_HELP =
-  "Applies pitch names (Studio One's drum map: what Drum View and the editor's keyboard show for each note) to an instrument track: a whole set such as GM Drums (pitch_name_sets lists them), names one by one, or Drum View on/off. Studio One's scripts can read a track's names but not set them, so this writes them into the saved song; the result is read back before it is saved. WARNING: Studio One 5.5.2 does not load names written this way. Drum View (drum_mode) takes effect, but its rows stay unnamed, and the next Studio One save removes the names (so-97c.11). Until then, the written names only serve the note and pattern tools, which take them as pitches (\"Kick\", \"Snare\") while the file still holds them. ";
+  "Applies pitch names (Studio One's drum map: what Drum View and the editor's keyboard show for each note) to an instrument track: a whole set such as GM Drums (pitch_name_sets lists them), names one by one, or Drum View on/off. Studio One's scripts can read a track's names but not set them, so this writes them into the saved song; the result is read back before it is saved. Studio One 6 requires a connected instrument. Names apply to all tracks on that input (allow_shared=true for multiple tracks). WARNING: Studio One 5.5.2 does not load names written this way. Drum View (drum_mode) takes effect, but its rows stay unnamed, and the next Studio One save removes the names (so-97c.11). On 5.5.2 the written names only serve the note and pattern tools, which take them as pitches (\"Kick\", \"Snare\") while the file still holds them. ";
 
 server.tool(
   'pitch_name_sets',
@@ -1048,14 +1049,14 @@ const PLUGIN_FROM = z
   })
   .describe('Where the state comes from: a plug-in in another song, or a .vstpreset file');
 const PLUGIN_STATE_HELP =
-  "Changes parameters in the saved state of a plug-in whose state is text: Toontrack EZdrummer 3, EZbass and EZkeys 2 (the only ones this edits). Paths, keys and current values come from song_plugin_state. Only that one state file in the song changes; the VST3 container around it is rebuilt with its other chunks byte for byte, and the result is read back before it is saved. ";
+  "Changes parameters in the saved state of a plug-in whose state is text: Mixtool (linear gain, switches), Toontrack EZdrummer 3, EZbass and EZkeys 2. Paths, keys and current values come from song_plugin_state. Only that one state file in the song changes; the VST3 container around it is rebuilt with its other chunks byte for byte, and the result is read back before it is saved. ";
 const TRANSPLANT_HELP =
   "Replaces a plug-in's whole saved state with another's: the same plug-in in another song, or a .vstpreset file. This is how to carry a sound built in one song into another for plug-ins whose state is opaque (Kontakt and most VST3s). The plug-in must be the same one (class id), unless force; a state made for another plug-in will not load. ";
 const transplantRequest = ({ from, ...req }) => ({ ...req, from: from?.song ? { ...from, song: resolveSong(from.song).path } : from });
 
 server.tool(
   'song_plugin_state',
-  "A plug-in's saved state in a song: whether it can be edited here and, for text states (Toontrack EZdrummer 3, EZbass, EZkeys 2), every parameter with its block path, key and value. The plug-in is a track's instrument (track) or an insert (channel and slot). Without `song`, the last save of the song open in Studio One. Studio One's own plug-ins have live_plugin_params instead.",
+  "A plug-in's saved state in a song: whether it can be edited here and, for text states (Mixtool, Toontrack EZdrummer 3, EZbass, EZkeys 2), every parameter with its block path, key and value. The plug-in is a track's instrument (track) or an insert (channel and slot). Without `song`, the last save of the song open in Studio One. Studio One's own plug-ins have live_plugin_params instead.",
   {
     song: z.string().optional().describe('Song title or .song path. Default: the song open in Studio One'),
     ...PLUGIN_AT,
@@ -1418,7 +1419,7 @@ async function ioTarget(song) {
   const path = resolveSong(song).path;
   try {
     const now = await call('song', {}, { timeoutMs: 2500 });
-    if (now?.fileUrl && fileURLToPath(now.fileUrl) === path) return { path, open: true };
+    if (now?.fileUrl && samePath(fileURLToPath(now.fileUrl), path)) return { path, open: true };
   } catch {
     // Studio One is not running, or no song is open
   }

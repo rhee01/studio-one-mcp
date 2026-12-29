@@ -148,7 +148,7 @@ function parseSynth(block) {
 }
 
 function synthBlocks(sf) {
-  return [...(sf || '').matchAll(/\t<Attributes name="(Inst\d+)">[\s\S]*?\r?\n\t<\/Attributes>/g)].map((m) => ({ slot: m[1], block: m[0], ...parseSynth(m[0]) }));
+  return [...(sf || '').matchAll(/\t<Attributes name="(Inst\d+)"[^>]*>[\s\S]*?\r?\n\t<\/Attributes>/g)].map((m) => ({ slot: m[1], block: m[0], ...parseSynth(m[0]) }));
 }
 
 // The name a kit or patch goes by: Impact keeps the kit name inside its state.

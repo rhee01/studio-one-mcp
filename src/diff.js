@@ -42,8 +42,12 @@ export function diffSongs(a, b) {
   }
 
   // Tracks
-  const ta = byId(a.tracks, 'trackId', 'name');
-  const tb = byId(b.tracks, 'trackId', 'name');
+  // S1 6 can assign the unique global LyricsTrack its first ID on save.
+  const tracks = song => song.tracks.map(t => t.type === 'LyricsTrack' && !t.name
+    && song.tracks.filter(x => x.type === 'LyricsTrack').length === 1
+    ? { ...t, trackId: 'global:lyrics' } : t);
+  const ta = byId(tracks(a), 'trackId', 'name');
+  const tb = byId(tracks(b), 'trackId', 'name');
   for (const [id, t] of tb) if (!ta.has(id)) add('track', 'added', `${t.name} (${t.mediaType || t.type})`);
   for (const [id, t] of ta) if (!tb.has(id)) add('track', 'removed', t.name);
   for (const [id, t2] of tb) {

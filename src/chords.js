@@ -21,7 +21,7 @@
 // - start / length are quarter-note beats.
 // - root is a circle-of-fifths index: pitch class = 7 * root mod 12, spelled by
 //   its place on the circle (-2 = Bb, 0 = C, 6 = F#). The KeySignatureMap root
-//   uses the same index (1 = one sharp: G major / E minor).
+//   also identifies the tonic on S1 6. Older segments use the key signature.
 // - intervals: 12 slots from the root, "FF" a chord tone and "0" not. A sixth
 //   chord is a major triad plus "6" in slot 9. Newer versions also write a
 //   degree form ("1 0 0 3 0 0 0 5 ..."), where any non-zero slot is a tone.
@@ -142,7 +142,7 @@ const findTag = (root, tag) => {
 };
 
 // [{ atBeat, fifths, scale, key }] from the song's KeySignatureMap, if it has one.
-export function readKeySignatures(songRoot) {
+export function readKeySignatures(songRoot, generator = '') {
   let map = null;
   for (const n of walk(songRoot)) {
     if (n.tag === 'KeySignatureMap' || n.attrs['x:id'] === 'keySignatureMap') {
@@ -152,7 +152,14 @@ export function readKeySignatures(songRoot) {
   }
   return kids(map)
     .filter((k) => k.attrs.root !== undefined)
-    .map((k) => ({ atBeat: num(k.attrs.start), fifths: num(k.attrs.root), scale: k.attrs.scale || '', key: k.attrs.scale ? keyName(num(k.attrs.root), k.attrs.scale) : null }))
+    .map((k) => {
+      const scale = k.attrs.scale || '';
+      // S1 6 stores the tonic in Attributes@root (Dm = 2), whereas
+      // keyName() takes the signature's number of sharps (Dm = -1).
+      const minorTonic = /^Studio One\/6\./.test(generator) && k.tag === 'Attributes' && /^minor$/i.test(scale);
+      const fifths = num(k.attrs.root) - (minorTonic ? 3 : 0);
+      return { atBeat: num(k.attrs.start), fifths, scale, key: scale ? keyName(fifths, scale) : null };
+    })
     .sort((a, b) => a.atBeat - b.atBeat);
 }
 

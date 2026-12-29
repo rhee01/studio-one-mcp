@@ -118,7 +118,27 @@ export const INPUT_FIELDS = { inputGain: 'gain', invertL: 'invertL', invertR: 'i
 export async function setChannel(call, { channel, field, value, hardware }) {
   if (!(field in INPUT_FIELDS)) {
     if (hardware) throw new Error('hardware is only for inputGain, invertL and invertR');
-    return call('setChannel', { channel, field, value });
+    if (field !== 'mute' && field !== 'solo') return call('setChannel', { channel, field, value });
+    if (value !== 0 && value !== 1) throw new Error(`${field} expects 0 or 1`);
+    const result = await call('setChannel', { channel, field, value });
+    if (result.after === value) return result;
+
+    // S1 6 can ignore a surface write. Only toggle a uniquely mapped track,
+    // and only after a fresh read confirms the opposite state.
+    const read = async () => {
+      const hits = (await call('channels')).filter(c => c.label === channel);
+      if (hits.length !== 1 || ![0, 1].includes(hits[0][field])) throw new Error(`cannot verify ${field} on ${channel}`);
+      return hits[0][field];
+    };
+    const tracks = await call('tracks', { events: false });
+    const matches = tracks.filter(t => t.channel === channel);
+    if (await read() === value) return { ...result, after: value };
+    if (matches.length !== 1 || tracks.filter(t => t.name === matches[0].name).length !== 1)
+      throw new Error(`no unique track for ${channel}, ${field} unchanged`);
+    await call('trackState', { track: matches[0].name, action: field });
+    const after = await read();
+    if (after !== value) throw new Error(`${channel} ${field} read back as ${after}, expected ${value}`);
+    return { ...result, after, via: 'trackState' };
   }
   if (field !== 'inputGain' && value !== 0 && value !== 1) throw new Error(`${field} is 0 (normal) or 1 (inverted)`);
   const r = await settingsBridge(call)('setChannelInput', { channel, ...(hardware ? { hardware: true } : {}), [INPUT_FIELDS[field]]: field === 'inputGain' ? value : value === 1 });

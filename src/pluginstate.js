@@ -202,12 +202,57 @@ function stateOf(zip, target) {
 
 const plugin = (p) => ({ plugin: p.className || p.deviceName, ...(p.track !== undefined ? { track: p.track } : { channel: p.channel, slot: p.slot }), state: p.presetPath });
 
+// S1 6 Mixtool uses linear amplitude and binary switches in a native XML
+// preset. Keep every other attribute, including per-speaker data, verbatim.
+const MIXTOOL = '{E4D7D911-0608-4B46-ABA3-2E345399A5AC}';
+const MIX_FIELDS = ['gain', 'dcblock', 'channelflip', 'phaseflipleft', 'phaseflipright', 'mstransform'];
+function mixState(p, data) {
+  if (p.classId !== MIXTOOL || !p.presetPath.endsWith('.fxpreset')) return null;
+  const xml = data.toString('utf8');
+  if (!xml.includes(`<AudioEffectPreset cid="${MIXTOOL}"`)) return null;
+  const tags = xml.match(/<Attributes x:id="ParameterData"[^>]*>/g);
+  if (tags?.length !== 1) return null;
+  const tag = tags[0];
+  const params = MIX_FIELDS.flatMap(key => {
+    const value = tag.match(new RegExp(`\\s${key}="([^"]+)"`))?.[1];
+    return value === undefined ? [] : [{ path: 'ParameterData', key, value }];
+  });
+  return { xml, tag, params };
+}
+
+function editMixState(zip, p, data, mix, set) {
+  const changes = [];
+  let tag = mix.tag;
+  for (const { key, value, path = 'ParameterData', occurrence = 1 } of set) {
+    const param = mix.params.find(q => q.key === key && q.path === path);
+    if (!param || occurrence !== 1 || changes.some(c => c.key === key)) throw new Error('Expected a unique Mixtool parameter');
+    if (key === 'gain') {
+      if (!/^\d+(\.\d+)?$/.test(value) || Math.abs(20 * Math.log10(Number(value))) > 24.00001)
+        throw new Error('Mixtool gain must be a linear amplitude in the -24 to +24 dB range (1 = unity)');
+    } else if (!/^[01]$/.test(value)) throw new Error(`${key} expects 0 or 1`);
+    tag = tag.replace(new RegExp(`(\\s${key}=")[^"]*"`), (_, prefix) => `${prefix}${value}"`);
+    changes.push({ path, key, before: param.value, after: value });
+  }
+  const next = Buffer.from(mix.xml.replace(mix.tag, () => tag));
+  const back = mixState(p, next);
+  if (!changes.every(c => back?.params.some(q => q.key === c.key && q.value === c.after)))
+    throw new Error('Mixtool parameter readback failed');
+  zip.set(p.presetPath, next);
+  return { buffer: zip.toBuffer(), ...plugin(p), driver: 'Mixtool', changes, bytes: { before: data.length, after: next.length } };
+}
+
 // A text-state plug-in's parameters. filter: only those whose path/key holds it.
 export function readPluginState(buf, { track, channel, slot, filter, limit = 500 } = {}) {
   const zip = new Archive(buf);
   const { p, data } = stateOf(zip, { track, channel, slot });
   const base = { ...plugin(p), classId: p.classId };
-  if (!isVstPreset(data)) return { ...base, format: basename(p.presetPath).split('.').pop(), editable: false, why: 'only VST3 plug-in states (.vstpreset) are read here; Studio One\'s own plug-ins have live_plugin_params' };
+  const mix = mixState(p, data);
+  if (mix) {
+    const picked = mix.params.filter(q => !filter || `${q.path}/${q.key}`.toLowerCase().includes(filter.toLowerCase()));
+    return { ...base, format: 'fxpreset', driver: 'Mixtool', editable: true, total: mix.params.length, matched: picked.length,
+      params: picked.slice(0, limit), note: 'Gain is linear amplitude (1 = 0 dB). Switches are 0 or 1.' };
+  }
+  if (!isVstPreset(data)) return { ...base, format: basename(p.presetPath).split('.').pop(), editable: false, why: 'only supported VST3 and Mixtool states are read here; Studio One\'s own plug-ins have live_plugin_params' };
   const vst = new VstPreset(data);
   const comp = Buffer.from(vst.chunkBytes('Comp'));
   const driver = driverFor(comp);
@@ -235,6 +280,8 @@ export function pluginStateEdit(buf, { track, channel, slot, set = [] } = {}) {
   if (!set.length) throw new Error('give parameters to set: [{ path, key, value }] (song_plugin_state lists them)');
   const zip = new Archive(buf);
   const { p, data } = stateOf(zip, { track, channel, slot });
+  const mix = mixState(p, data);
+  if (mix) return editMixState(zip, p, data, mix, set);
   if (!isVstPreset(data)) throw new Error(`${whereOf(p)} (${p.className}) is not a VST3 plug-in; its state is not edited here`);
   const vst = new VstPreset(data);
   let comp = Buffer.from(vst.chunkBytes('Comp'));

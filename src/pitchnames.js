@@ -36,6 +36,7 @@
 // tracks.
 import { readFileSync, writeFileSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, basename, extname } from 'node:path';
+import { elements } from './mixfile.js';
 import { Archive } from './instruments.js';
 import { backupPath } from './reload.js';
 import { mediaTracks, pickTrack } from './audioimport.js';
@@ -50,7 +51,7 @@ const attr = (tag, name) => {
 function setAttr(tag, name, value) {
   const re = new RegExp(`\\s${name}="[^"]*"`);
   if (value === undefined) return tag.replace(re, '');
-  if (re.test(tag)) return tag.replace(re, ` ${name}="${esc(value)}"`);
+  if (re.test(tag)) return tag.replace(re, () => ` ${name}="${esc(value)}"`);
   return tag.replace(/\s*(\/?)>$/, (m, slash) => ` ${name}="${esc(value)}"${slash}>`);
 }
 
@@ -178,7 +179,7 @@ const ALIASES = {
   ride: ['ride', 'ride cymbal 1', 'ride 1'],
   tom: ['low tom', 'tom'],
 };
-const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const squash = (s) => norm(s).replace(/ /g, '');
 
 // A pitch from a MIDI number, a note name ("C1", "F#1") or a pitch name in
@@ -195,6 +196,9 @@ export function resolvePitch(value, names = [], what = 'pitch') {
   if (note !== null) return note;
   const named = names.filter((n) => n.name);
   if (!named.length) throw new Error(`${what}: ${JSON.stringify(s)} is not a note name, and the track has no pitch names to look it up in (apply a set such as "GM Drums" with song_pitch_name_edit, or give a MIDI note number)`);
+  const literal = named.filter(x => x.name === s);
+  if (literal.length === 1) return literal[0].pitch;
+  if (!norm(s)) throw new Error(`${what}: no unique pitch name matches ${JSON.stringify(s)}`);
   const exact = (n) => named.filter((x) => norm(x.name) === n || squash(x.name) === n.replace(/ /g, ''));
   let hits = exact(norm(s));
   if (!hits.length) for (const a of ALIASES[norm(s)] || []) if ((hits = exact(a)).length) break;
@@ -248,18 +252,107 @@ function locate(xml, tr) {
   return loc;
 }
 
-function readTrack(xml, tr) {
+// Studio One 6 stores user names on the instrument input. Resolve the track
+// through its channel UID, since displayed track and channel names can differ.
+const SYNTHS = 'Devices/audiosynthfolder.xml';
+function nativeMaps(zip, xml) {
+  if (!/id="Document:Generator"\s+value="Studio One\/6\./.test(zip.text('metainfo.xml') || '')) return null;
+  const folder = zip.text(SYNTHS) || '';
+  const nodes = elements(folder);
+  const channels = elements(zip.text('Devices/musictrackdevice.xml') || '');
+  const byParent = new Map();
+  for (const el of [...nodes, ...channels]) {
+    if (!byParent.has(el.parent)) byParent.set(el.parent, []);
+    byParent.get(el.parent).push(el);
+  }
+  const children = parent => byParent.get(parent) || [];
+  const role = (parent, id) => children(parent).find(e => attr(e.tag, 'x:id') === id);
+  const uid = parent => attr(role(parent, 'uniqueID')?.tag || '', 'uid');
+  const devices = nodes.filter(e => attr(e.tag, 'x:id') === 'deviceData' && /^Inst\d+$/.test(attr(e.parent?.tag || '', 'name')));
+  const routes = new Map();
+  for (const ch of channels.filter(e => e.name === 'MusicTrackChannel')) {
+    const target = role(ch, 'destination');
+    const id = uid(ch);
+    if (target && id) routes.set(id, attr(target.tag, 'objectID'));
+  }
+  const tracks = mediaTracks(xml).filter(t => t.mediaType === 'Music');
+  const targetOf = tr => {
+    const id = xml.slice(tr.openEnd, tr.end).match(/<UID x:id="channelID" uid="([^"]+)"/)?.[1];
+    return id && routes.get(id);
+  };
+  const sharing = new Map();
+  for (const t of tracks) {
+    const target = targetOf(t);
+    if (!target) continue;
+    if (!sharing.has(target)) sharing.set(target, []);
+    sharing.get(target).push(t.name);
+  }
+  return tr => {
+    const target = targetOf(tr);
+    const match = /^(\{[^}]+\})\/MusicInput(\d+)$/.exec(target || '');
+    const device = match && devices.find(e => uid(e) === match[1]);
+    if (!device) return null;
+    const synth = device.parent;
+    const setup = role(synth, 'InstrumentSetup');
+    const info = setup && role(setup, 'pitchInfo');
+    const port = info && children(info).find(e => Number(attr(e.tag, 'portIndex')) === Number(match[2]));
+    const entries = port ? children(port).filter(e => e.name === 'Music.PitchName') : [];
+    const affectedTracks = sharing.get(target);
+    const names = parseEntries(entries.map(e => e.tag).join(''));
+    function write(list) {
+      // Keep other ports, hidden lanes, ordering, colors and unrelated setup
+      // data intact. Rewrite only the names selected by the edit.
+      const pending = new Map(list.map(n => [n.pitch, n]));
+      let next = folder;
+      for (const e of entries.slice().reverse()) {
+        const pitch = Number(attr(e.tag, 'pitch'));
+        if (!Number.isInteger(pitch)) throw new Error('Unrecognised pitch entry');
+        const n = pending.get(pitch);
+        if (!n && !attr(e.tag, 'name')) continue;
+        if (n && n.name === attr(e.tag, 'name') && n.color === attr(e.tag, 'color')) {
+          pending.delete(pitch);
+          continue;
+        }
+        let tag = setAttr(e.tag, 'name', n?.name);
+        tag = setAttr(tag, 'color', n?.color);
+        if (!n && /^<Music\.PitchName\s+pitch="\d+"\s*\/>$/.test(tag)) tag = '';
+        next = next.slice(0, e.start) + tag + next.slice(e.end);
+        pending.delete(pitch);
+      }
+      let extra = [...pending.values()].map(n => `<Music.PitchName pitch="${n.pitch}" name="${esc(n.name)}"${n.color ? ` color="${n.color}"` : ''}/>`).join('');
+      if (extra) {
+        if (!port) extra = `<Attributes portIndex="${Number(match[2])}">${extra}</Attributes>`;
+        if (!info) extra = `<List x:id="pitchInfo">${extra}</List>`;
+        if (!setup) extra = `<Attributes x:id="InstrumentSetup">${extra}</Attributes>`;
+        const parent = port || info || setup || synth;
+        if (parent.tag.endsWith('/>')) {
+          next = next.slice(0, parent.end - 2) + '>' + extra + `</${parent.name}>` + next.slice(parent.end);
+        } else {
+          const at = parent.end;
+          next = next.slice(0, at) + extra + next.slice(at);
+        }
+      }
+      zip.set(SYNTHS, next);
+    }
+    return { affectedTracks, names: names.filter(n => n.name), write };
+  };
+}
+
+function readTrack(xml, tr, maps) {
   const loc = locate(xml, tr);
-  const names = loc.list ? parseEntries(xml.slice(loc.list.start, loc.list.end)) : [];
+  const native = maps?.(tr);
+  const names = maps ? native?.names || [] : loc.list ? parseEntries(xml.slice(loc.list.start, loc.list.end)) : [];
   const dm = loc.attrs ? attr(loc.attrs.tag, 'drumMode') : undefined;
-  return { track: tr.name, drumMode: dm === '1', names: names.map((n) => ({ ...n, note: noteName(n.pitch) })) };
+  return { track: tr.name, ...(maps ? { affectedTracks: native?.affectedTracks || [] } : {}), drumMode: dm === '1', names: names.map((n) => ({ ...n, note: noteName(n.pitch) })) };
 }
 
 // Every instrument track's pitch names (or one track's) from a song buffer.
 export function readPitchNames(buf, { track } = {}) {
-  const xml = asText(new Archive(buf), 'Song/song.xml');
+  const zip = new Archive(buf);
+  const xml = asText(zip, 'Song/song.xml');
+  const maps = nativeMaps(zip, xml);
   const trs = track ? [musicTrack(xml, track)] : mediaTracks(xml).filter((t) => t.mediaType === 'Music');
-  return trs.map((tr) => readTrack(xml, tr));
+  return trs.map((tr) => readTrack(xml, tr, maps));
 }
 
 // The names one track has in a song buffer, for resolvePitch.
@@ -273,7 +366,7 @@ export function trackPitchNames(buf, track) {
 
 export function songPitchNames(path, { track } = {}) {
   const tracks = readPitchNames(readFileSync(path), { track });
-  return { file: path, tracks: track ? tracks : tracks.map((t) => (t.names.length ? t : { track: t.track, drumMode: t.drumMode, names: [] })) };
+  return { file: path, tracks };
 }
 
 function listXml(names, oldTag) {
@@ -330,7 +423,14 @@ export function pitchNameEdit(buf, edit = {}, { dirs } = {}) {
   const zip = new Archive(buf);
   let xml = asText(zip, 'Song/song.xml');
   const tr = musicTrack(xml, track);
-  const before = readTrack(xml, tr);
+  const maps = nativeMaps(zip, xml);
+  const before = readTrack(xml, tr, maps);
+  const changeNames = set !== undefined || clear || names.length > 0;
+  if (maps && changeNames) {
+    if (!before.affectedTracks.length) throw new Error(`Connect ${tr.name} to an instrument before editing pitch names`);
+    if (before.affectedTracks.length > 1 && !edit.allow_shared)
+      throw new Error(`Shared pitch map affects ${before.affectedTracks.join(', ')}. Set allow_shared=true to change it.`);
+  }
   const strip = ({ note, ...n }) => n;
   let base;
   let from = null;
@@ -353,15 +453,23 @@ export function pitchNameEdit(buf, edit = {}, { dirs } = {}) {
     map.set(pitch, { pitch, name, ...(c ? { color: c } : {}) });
   });
   const list = [...map.values()].sort((a, b) => a.pitch - b.pitch);
-  xml = writeTrack(xml, tr, list, drum_mode);
-  zip.set('Song/song.xml', xml);
+  if (maps && changeNames) maps(tr).write(list);
+  if (!maps || drum_mode !== undefined) {
+    // Drum View is a per-track field, even when the pitch map is shared.
+    const loc = locate(xml, tr);
+    if (maps && loc.attrs) {
+      const a = loc.attrs;
+      xml = xml.slice(0, a.start) + setAttr(a.tag, 'drumMode', drum_mode ? '1' : '0') + xml.slice(a.openEnd);
+    } else xml = writeTrack(xml, tr, maps ? [] : list, drum_mode);
+    zip.set('Song/song.xml', xml);
+  }
   const buffer = zip.toBuffer();
 
   // Read it back before keeping it.
   const back = readPitchNames(buffer, { track: tr.name })[0];
   const same = back.names.length === list.length && back.names.every((n, i) => n.pitch === list[i].pitch && n.name === list[i].name);
   if (!same || (drum_mode !== undefined && back.drumMode !== !!drum_mode)) throw new Error(`the pitch names did not read back on ${tr.name}; nothing was written`);
-  return { buffer, track: tr.name, ...(from ? { from } : {}), before: before.names.length, drumMode: back.drumMode, names: back.names };
+  return { buffer, track: tr.name, ...(maps && changeNames ? { affectedTracks: before.affectedTracks } : {}), ...(from ? { from } : {}), before: before.names.length, drumMode: back.drumMode, names: back.names };
 }
 
 // Several edits in order (song_pitch_name_edit, live_reload_song pitch_names).

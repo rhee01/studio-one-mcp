@@ -30,7 +30,7 @@ import { randomUUID } from 'node:crypto';
 import { Archive } from './instruments.js';
 import { backupPath, liveEditSong } from './reload.js';
 import { readSong, songFileUrl } from './song.js';
-import { trackEdit } from './tracks.js';
+import { addTrack, trackEdit } from './tracks.js';
 
 const round = (n, d = 3) => Math.round(n * 10 ** d) / 10 ** d;
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -320,7 +320,7 @@ export async function liveImportAudio(call, path, args, opts = {}) {
   else readSong(path, { buffer: saved })._t.toBeats(rest.position ?? 0);
   if (!exists) {
     const type = info.numChannels > 1 ? 'audioStereo' : 'audioMono';
-    const r = await call('addTrack', { type });
+    const r = await addTrack(call, { type });
     const added = r?.added?.[0];
     if (!added) throw new Error('Studio One did not add a track');
     if (added !== rest.track) await trackEdit(call, { track: added, action: 'rename', name: rest.track });

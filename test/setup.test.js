@@ -63,10 +63,11 @@ test('editTasksStatus: a stale package file or extension metadata is named; the 
 });
 
 test('pickMidiPort: IAC first, then loopMIDI / studio-one-mcp, or an explicit name', () => {
-  assert.equal(pickMidiPort(['Casio', 'IAC Driver Bus 1']), 'IAC Driver Bus 1');
-  assert.equal(pickMidiPort(['Casio', 'loopMIDI Port']), 'loopMIDI Port');
-  assert.equal(pickMidiPort(['studio-one-mcp 1']), 'studio-one-mcp 1');
-  assert.equal(pickMidiPort(['Casio']), null);
+  // Isolate discovery from a configured STUDIO_ONE_MCP_MIDI_PORT.
+  assert.equal(pickMidiPort(['Casio', 'IAC Driver Bus 1'], null), 'IAC Driver Bus 1');
+  assert.equal(pickMidiPort(['Casio', 'loopMIDI Port'], null), 'loopMIDI Port');
+  assert.equal(pickMidiPort(['studio-one-mcp 1'], null), 'studio-one-mcp 1');
+  assert.equal(pickMidiPort(['Casio'], null), null);
   assert.equal(pickMidiPort(['IAC Driver Bus 1', 'My Bus'], 'my bus'), 'My Bus');
   assert.equal(pickMidiPort(['IAC Driver Bus 1'], 'nothing'), null);
 });

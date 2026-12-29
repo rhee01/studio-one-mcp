@@ -84,8 +84,11 @@ export async function liveEvents(call, a) {
       const at = action === 'copy' ? await toSeconds(call, a.to) : null;
       if (action === 'copy' && at === undefined) throw new Error('copy needs to (seconds or bars)');
       const target = a.to_track ?? track;
-      const before = (await list(call, target)).length;
+      const previous = await list(call, target);
+      const before = previous.length;
       try {
+        // S1 6 needs the source track selected as well as its event.
+        if (action === 'copy') await call('selectTrack', { name: track, exclusive: true });
         await trackTask(call, { op: 'selectEvent', track, event });
         if (action !== 'copy') {
           const name = action === 'duplicate' ? 'Duplicate' : 'Duplicate Shared';
@@ -94,8 +97,14 @@ export async function liveEvents(call, a) {
             if (!r.executed) throw new Error(`Edit/${name} did not run`);
           }
         } else {
-          if (!(await edit(call, 'Copy')).executed) throw new Error('Edit/Copy did not run');
+          if (!(await edit(call, 'Copy')).executed) {
+            // A newly added track can retain editor focus. Retry only Copy.
+            await trackTask(call, { op: 'focusTrack', track });
+            await trackTask(call, { op: 'selectEvent', track, event });
+            if (!(await edit(call, 'Copy')).executed) throw new Error('Edit/Copy did not run');
+          }
           await call('command', { category: 'Edit', name: 'Deselect All' });
+          if (target !== track) await call('selectTrack', { name: target, exclusive: true });
           await trackTask(call, { op: 'focusTrack', track: target });
           await call('setTransport', { positionSeconds: at });
           if (!(await edit(call, 'Paste')).executed) throw new Error('Edit/Paste did not run');
@@ -106,6 +115,11 @@ export async function liveEvents(call, a) {
         await restoreSelection(call, song.selectedTracks);
       }
       const after = await list(call, target);
+      if (action === 'copy') {
+        const atDestination = events => events.filter(e => Math.abs(e.start - at) < 0.002).length;
+        if (after.length !== before + 1 || atDestination(after) !== atDestination(previous) + 1)
+          throw new Error(`Copy to ${target} at ${at}s could not be verified. Check live_events before retrying.`);
+      }
       return {
         track: target,
         added: after.length - before,

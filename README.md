@@ -9,7 +9,16 @@ Studio One has no public API, no OSC, and no network scripting. This server comb
 | **`song_*` tools** | Parse `.song` files, which are zip archives of XML: tempo map, meter, markers, arranger sections, tracks, takes, clips, mixer, plug-in inserts and media. | No. Reflects the last save or autosave. |
 | **`live_*` tools** | A small control-surface device, installed into Studio One, that answers requests through a local **file mailbox**. It uses Studio One's own JavaScript device SDK. | Yes |
 
-Status: early. Developed against **Studio One 5.5.2 on macOS**. Paths for Windows and for Studio One 6/7 and Studio Pro 8 are wired in but untested. If you run one of those, a [bug report](https://github.com/NeanderthalMan/studio-one-mcp/issues/new/choose) with your `doctor` output helps a lot, even when everything works. See [CONTRIBUTING.md](CONTRIBUTING.md) to help with code.
+### Studio One 6 fork
+
+This branch has been tested on scratch Songs in **Studio One 6 Professional 6.6.4 build 102451 on macOS ARM64**. Use the local checkout instructions below for this fork. The upstream npm release does not contain these changes. Windows, Studio One 7 and Studio Pro 8 remain untested here.
+
+- Instrument detection handles speaker formats. Tests included loading a Mai Tai patch and enabling another stereo output on Impact.
+- Time edits set and check loop bounds in separate bridge calls, then restore them. Use a copy of your Song and keep that tab active until the operation finishes.
+- Copy verifies the new event at its destination. A failed verification may follow a partial edit. Inspect the timeline before retrying.
+- Edits that reopen the Song reset undo history. Check the backup and the active file before continuing.
+
+The upstream implementation targets Studio One 5.5.2. See [CONTRIBUTING.md](CONTRIBUTING.md) to help with code.
 
 An independent project, not affiliated with or endorsed by PreSonus or Fender. Studio One is their trademark.
 
@@ -117,6 +126,8 @@ An independent project, not affiliated with or endorsed by PreSonus or Fender. S
 
 ## Install
 
+For the Studio One 6 fixes, use the Git checkout below and run `npm run setup` from that directory. The following npx command installs the upstream release.
+
 You need Node.js 20 or newer and Studio One.
 
 ```sh
@@ -126,10 +137,10 @@ npx -y studio-one-mcp setup
 That is the whole install: npm fetches the package and the guided setup below takes it from there. To work on the code instead, clone it and run setup from the checkout, which then registers that checkout:
 
 ```sh
-git clone https://github.com/NeanderthalMan/studio-one-mcp.git
+git clone --branch fix/studio-one-6 https://github.com/rhee01/studio-one-mcp.git
 cd studio-one-mcp
-npm install
-npx studio-one-mcp setup
+npm ci
+npm run setup
 ```
 
 `setup` walks you through each step and asks before changing anything:
@@ -441,6 +452,12 @@ In the file, the part is a `MusicPatternPart` in `Song/song.xml`, its clip is a 
 
 ### Pitch names (drum maps)
 
+On Studio One 6, connect an instrument first. The native map is stored per instrument input under `InstrumentSetup/pitchInfo` in `Devices/audiosynthfolder.xml`. `drum_mode` remains per track. Read `song_pitch_names` and check `affectedTracks` before editing. If several tracks share the input, the server requires `allow_shared: true` for name changes. Use a separate instrument instance to isolate the map.
+
+For example, call `live_edit_pitch_names` on a saved test Song with `{"track":"Kit","names":[{"pitch":60,"name":"Kick"}],"drum_mode":true}`. After the Song reopens, check `live_pitch_names` and save again to verify persistence. This was tested with Mai Tai. Instruments that supply their own names may behave differently.
+
+#### Legacy track fallback
+
 > **Studio One 5.5.2 does not load the names these tools write** (checked 2026-12-28, so-97c.9). `drum_mode` works: the editor opens in Drum View. The rows are unnamed, Studio One reads no names for the track, and its next save removes the list from the file. That was the same for a track with no instrument and for one playing Mojito, with and without the template's `triggerMode` and `color` attributes. The names on the factory template's Impact tracks come from Impact itself, not from the saved list. Finding where Studio One keeps names you set yourself is so-97c.11. What follows describes what the tools do to the file.
 
 Studio One 5 has no separate drum map. Drum View and the editor's keyboard show the track's pitch names. A script can read them (`MusicPartFunctions.createPitchNameList(track)`, which is the bridge's `pitchNames` op and `live_pitch_names`). It can also fill a detached list from a `.pitchlist` file, but nothing a script can call puts names on a track (so-97c.1). So `song_pitch_name_edit` writes them into the saved song. `live_edit_pitch_names` and `live_reload_song` with `pitch_names` do the same for the open song (save, close, write, reopen; undo history is lost).
@@ -449,9 +466,11 @@ An edit names an instrument `track` and gives any of the following. `set` replac
 
 While the file holds names for a track, every note and pattern tool takes them as a pitch: `song_note_edit`, `song_pattern_edit`, `live_add_notes`, `live_create_part`, and `notes` / `patterns` in `live_reload_song`. Matching ignores case, spaces and punctuation, and a unique part of a name is enough. "Kick", "Snare", "Hat", "Open Hat", "Clap", "Crash" and "Ride" also find the GM names ("Bass Drum", "Acoustic Snare", "Closed HiHat"...). A name that matches more than one pitch is refused with the candidates. Note names such as "C1" and "F#1" always work (60 is C3). `live_add_notes` and `live_create_part` look names up in what the track shows now, or in its last save when the device predates `pitchNames`. In `live_reload_song`, pitch-name edits run before notes and patterns, so one call can apply GM Drums and write a beat with "Kick" and "Snare".
 
-In the file, the names are a `<Music.PitchNameList x:id="pitchNameFallbacks">` of `<Music.PitchName pitch="36" name="Bass Drum" color="…"/>` inside the track's `<Attributes x:id="attributes" drumMode="1" …>` in `Song/song.xml`. A track that was never opened in an editor has no such element, so one is added before its events. The format was read from the factory "House Techno" templates of Studio One 5.5.2, whose drum tracks carry it. The old file is kept as `<song> before-pitchnames.song.bak` (`before-edit` through `live_reload_song`).
+In the legacy format, the names are a `<Music.PitchNameList x:id="pitchNameFallbacks">` of `<Music.PitchName pitch="36" name="Bass Drum" color="…"/>` inside the track's `<Attributes x:id="attributes" drumMode="1" …>` in `Song/song.xml`. A track that was never opened in an editor has no such element, so one is added before its events. The format was read from the factory "House Techno" templates of Studio One 5.5.2, whose drum tracks carry it. The old file is kept as `<song> before-pitchnames.song.bak` (`before-edit` through `live_reload_song`).
 
 ### Plug-in state in the song file
+
+The fork also reads and edits native Mixtool `ParameterData` in a closed Song. Use the keys returned by `song_plugin_state`. Gain uses linear amplitude (`"1"` for unity, `"0.5"` for about −6.02 dB). Switches take `"0"` or `"1"`. Other native effects still require their live controls.
 
 A saved song keeps each plug-in's state as a file of its own, named by the slot's `presetPath`. For a VST3 plug-in that file is a `.vstpreset`. `song_plugin_state` reads it for a track's instrument (`track`) or an insert (`channel` and `slot`). When the state is text, it lists every parameter with its block path, key and value. `song_plugin_state_edit` sets those parameters (`set: [{ path, key, value, occurrence? }]`) in a closed song, and `live_reload_song` does the same for the open one with `plugin_state`. Only Toontrack EZdrummer 3, EZbass and EZkeys 2 are edited this way. Their state is a plain-text list of `key value` lines in `name { … }` blocks, and a value is written exactly as given, in the state's own units and quoting.
 

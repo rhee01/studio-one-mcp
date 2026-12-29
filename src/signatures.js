@@ -25,6 +25,10 @@ async function at(call, positions) {
 export async function timeSignature(call, { action, at: positions, bar, numerator, denominator }) {
   switch (action) {
     case 'at': {
+      if (positions === undefined && bar !== undefined) {
+        checkBar(bar);
+        positions = `${bar}.1.1.0`;
+      }
       const list = positions === undefined ? [0] : Array.isArray(positions) ? positions : [positions];
       return { signatures: await at(call, list) };
     }

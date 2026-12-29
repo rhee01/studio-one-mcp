@@ -433,7 +433,7 @@ export function readSong(path, { buffer = null } = {}) {
     tempo: t.tempo,
     timeSignatures: t.timeSignatures,
     key: meta['Media:KeySignature'] && meta['Media:KeySignature'] !== '-' ? meta['Media:KeySignature'] : null,
-    keySignatures: readKeySignatures(song).map((k) => ({ ...k, bar: t.at(k.atBeat).bar })),
+    keySignatures: readKeySignatures(song, meta['Document:Generator']).map((k) => ({ ...k, bar: t.at(k.atBeat).bar })),
     chords: chords ? chords.events : null,
     transport: transport
       ? {
